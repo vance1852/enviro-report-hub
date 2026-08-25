@@ -442,6 +442,62 @@ func TestCanceledContextDoesNotPersistReport(t *testing.T) {
 	}
 }
 
+// cancelMidTxStore wraps repository.Store so the request context is canceled
+// after the transaction body performs its first write. This reproduces a client
+// that disconnects once the transaction has already started, which the
+// pre-cancellation test above cannot exercise.
+type cancelMidTxStore struct {
+	repository.Store
+	cancel context.CancelFunc
+}
+
+func (c *cancelMidTxStore) WithTx(ctx context.Context, fn func(repository.Tx) error) error {
+	return c.Store.WithTx(ctx, func(tx repository.Tx) error {
+		return fn(&cancelAfterFirstWrite{Tx: tx, cancel: c.cancel})
+	})
+}
+
+type cancelAfterFirstWrite struct {
+	repository.Tx
+	cancel context.CancelFunc
+	called bool
+}
+
+func (c *cancelAfterFirstWrite) CreateReport(ctx context.Context, item domain.Report) (domain.Report, error) {
+	report, err := c.Tx.CreateReport(ctx, item)
+	if !c.called {
+		c.called = true
+		c.cancel()
+	}
+	return report, err
+}
+
+func TestCancellationMidTransactionRollsBackAndAllowsRetry(t *testing.T) {
+	t.Parallel()
+	f := newWorkflowFixture(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	store := &cancelMidTxStore{Store: f.store, cancel: cancel}
+	reports := NewReports(store, f.clock)
+
+	_, _, err := reports.Submit(ctx, f.reporter, "mid-cancel-key-0001", validReportInput())
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("mid-transaction submit error = %v, want canceled", err)
+	}
+	page, listErr := f.queries.Reports(context.Background(), f.reporter, repository.ReportFilter{Limit: 10})
+	if listErr != nil || page.Total != 0 {
+		t.Fatalf("canceled mid-transaction submit persisted data: %#v %v", page, listErr)
+	}
+
+	created, replay, err := f.reports.Submit(context.Background(), f.reporter, "mid-cancel-key-0001", validReportInput())
+	if err != nil || replay {
+		t.Fatalf("retry after cancel: %#v replay=%v err=%v", created, replay, err)
+	}
+	if created.ID == 0 {
+		t.Fatal("retry did not create a report")
+	}
+}
+
 func TestReportListPaginationAndStatusFilters(t *testing.T) {
 	t.Parallel()
 	f := newWorkflowFixture(t)

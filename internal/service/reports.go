@@ -44,20 +44,19 @@ func (s *Reports) Submit(ctx context.Context, actor domain.Principal, key string
 	var created domain.Report
 	var replay bool
 	err = s.store.WithTx(ctx, func(tx repository.Tx) error {
-		writeCtx := context.WithoutCancel(ctx)
-		record, lookupErr := tx.GetIdempotency(writeCtx, actor.UserID, key)
+		record, lookupErr := tx.GetIdempotency(ctx, actor.UserID, key)
 		if lookupErr == nil {
 			if record.Fingerprint != fingerprint || record.Resource != "report" {
 				return domain.ErrIdempotency
 			}
-			created, lookupErr = tx.GetReport(writeCtx, record.ResourceID)
+			created, lookupErr = tx.GetReport(ctx, record.ResourceID)
 			replay = lookupErr == nil
 			return lookupErr
 		}
 		if !errors.Is(lookupErr, domain.ErrNotFound) {
 			return lookupErr
 		}
-		created, err = tx.CreateReport(writeCtx, domain.Report{
+		created, err = tx.CreateReport(ctx, domain.Report{
 			OrganizationID: actor.Organization,
 			ReporterID:     actor.UserID,
 			Title:          strings.TrimSpace(input.Title),
@@ -73,13 +72,13 @@ func (s *Reports) Submit(ctx context.Context, actor domain.Principal, key string
 		if err != nil {
 			return err
 		}
-		if err := tx.AddReportEvent(writeCtx, domain.ReportEvent{
+		if err := tx.AddReportEvent(ctx, domain.ReportEvent{
 			ReportID: created.ID, ActorID: actor.UserID, To: domain.ReportSubmitted,
 			Note: "report submitted", CreatedAt: now,
 		}); err != nil {
 			return err
 		}
-		if err := tx.PutIdempotency(writeCtx, repository.IdempotencyRecord{
+		if err := tx.PutIdempotency(ctx, repository.IdempotencyRecord{
 			ActorID: actor.UserID, Key: key, Fingerprint: fingerprint,
 			Resource: "report", ResourceID: created.ID, CreatedAt: now,
 		}); err != nil {
@@ -89,14 +88,14 @@ func (s *Reports) Submit(ctx context.Context, actor domain.Principal, key string
 		if detailErr != nil {
 			return detailErr
 		}
-		if err := tx.CreateAudit(writeCtx, domain.AuditEvent{
+		if err := tx.CreateAudit(ctx, domain.AuditEvent{
 			ActorID: actor.UserID, Action: "report.submit", ObjectType: "report", ObjectID: created.ID,
 			Result: "success", RequestID: requestmeta.RequestID(ctx), Details: details, CreatedAt: now,
 		}); err != nil {
 			return err
 		}
 		payload, _ := json.Marshal(map[string]any{"report_id": created.ID, "event": "submitted"})
-		_, err = tx.CreateJob(writeCtx, domain.NotificationJob{
+		_, err = tx.CreateJob(ctx, domain.NotificationJob{
 			Topic: "report.submitted", Payload: string(payload), Status: domain.JobPending,
 			AvailableAt: now, CreatedAt: now, UpdatedAt: now,
 		})
