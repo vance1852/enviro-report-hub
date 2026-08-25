@@ -73,7 +73,7 @@ func (n *Notifier) process(ctx context.Context, job domain.NotificationJob) erro
 	err := n.sender.Send(ctx, job.Topic, job.Payload)
 	now := n.clock.Now()
 	if err == nil {
-		if completeErr := n.store.CompleteTopic(ctx, job.Topic, now); completeErr != nil {
+		if completeErr := n.store.CompleteJob(ctx, job.ID, now); completeErr != nil {
 			return fmt.Errorf("complete job %d: %w", job.ID, completeErr)
 		}
 		n.logger.InfoContext(ctx, "notification delivered", "job_id", job.ID, "topic", job.Topic, "attempt", job.Attempts)

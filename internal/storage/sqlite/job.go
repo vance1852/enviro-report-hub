@@ -103,15 +103,6 @@ func scanJob(row scanner) (domain.NotificationJob, error) {
 	return item, nil
 }
 
-func (s *Store) CompleteTopic(ctx context.Context, topic string, now time.Time) error {
-	result, err := s.db.ExecContext(ctx, `UPDATE notification_jobs SET status='succeeded', lease_until=NULL, last_error='', updated_at=?
-		WHERE id=(SELECT id FROM notification_jobs WHERE topic=? ORDER BY id LIMIT 1)`, formatTime(now), topic)
-	if err != nil {
-		return fmt.Errorf("complete notification job: %w", err)
-	}
-	return requireChanged(result, domain.ErrConflict)
-}
-
 func (s *Store) CompleteJob(ctx context.Context, id int64, now time.Time) error {
 	result, err := s.db.ExecContext(ctx, `UPDATE notification_jobs SET status='succeeded', lease_until=NULL, last_error='', updated_at=?
 		WHERE id=? AND status='leased'`, formatTime(now), id)

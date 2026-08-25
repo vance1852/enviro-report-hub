@@ -48,7 +48,7 @@ type Store interface {
 	ListEvidence(context.Context, int64) ([]domain.Evidence, error)
 	GetEnforcement(context.Context, int64) (domain.EnforcementAction, error)
 	LeaseJobs(context.Context, LeaseRequest) ([]domain.NotificationJob, error)
-	CompleteTopic(context.Context, string, time.Time) error
+	CompleteJob(context.Context, int64, time.Time) error
 	RetryJob(context.Context, RetryJobRequest) error
 	ListAudit(context.Context, int64, int) ([]domain.AuditEvent, error)
 }

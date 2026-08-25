@@ -159,6 +159,29 @@ func TestNotifierMarksFailurePermanentAtAttemptLimit(t *testing.T) {
 	}
 }
 
+func TestNotifierCompletesOnlyOwnJobForSameTopicBatch(t *testing.T) {
+	t.Parallel()
+	store, current := workerStore(t)
+	addJob(t, store, current.Now(), "report.submitted")
+	addJob(t, store, current.Now(), "report.submitted")
+	sender := &scriptedSender{}
+	notifier := NewNotifier(store, sender, current, testLogger(), time.Millisecond, time.Minute, 3)
+	if err := notifier.ProcessOnce(context.Background()); err != nil {
+		t.Fatalf("process once: %v", err)
+	}
+	if sender.calls != 2 {
+		t.Fatalf("sender calls = %d, want 2", sender.calls)
+	}
+	// Crossing the lease recovery window must not resurrect either delivered job.
+	recovered, err := store.LeaseJobs(context.Background(), repository.LeaseRequest{Now: current.Now().Add(time.Hour), LeaseFor: time.Minute, Limit: 10, MaxTrials: 3})
+	if err != nil {
+		t.Fatalf("lease after restart: %v", err)
+	}
+	if len(recovered) != 0 {
+		t.Fatalf("delivered jobs re-leased after restart: %#v", recovered)
+	}
+}
+
 func TestNotifierRunHonorsCancellation(t *testing.T) {
 	t.Parallel()
 	store, current := workerStore(t)
