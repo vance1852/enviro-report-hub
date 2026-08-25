@@ -55,6 +55,9 @@ func (n *Notifier) Run(ctx context.Context) error {
 }
 
 func (n *Notifier) ProcessOnce(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	now := n.clock.Now()
 	jobs, err := n.store.LeaseJobsDetached(repository.LeaseRequest{Now: now, LeaseFor: n.lease, Limit: n.batchSize, MaxTrials: n.maxAttempts})
 	if err != nil {
@@ -62,7 +65,7 @@ func (n *Notifier) ProcessOnce(ctx context.Context) error {
 	}
 	var failures []error
 	for _, job := range jobs {
-		if err := n.process(context.Background(), job); err != nil {
+		if err := n.process(ctx, job); err != nil {
 			failures = append(failures, err)
 		}
 	}
@@ -70,7 +73,22 @@ func (n *Notifier) ProcessOnce(ctx context.Context) error {
 }
 
 func (n *Notifier) process(ctx context.Context, job domain.NotificationJob) error {
+	// Honor cancellation before delivery. A job leased while the worker was
+	// still alive must not be sent once the process is shutting down; releasing
+	// it returns the job to pending and reverts the lease's attempts bump so it
+	// stays fully recoverable.
+	if err := ctx.Err(); err != nil {
+		return n.releaseJob(ctx, job.ID, err)
+	}
+
 	err := n.sender.Send(ctx, job.Topic, job.Payload)
+	// If the worker was cancelled mid-flight, the delivery outcome is
+	// untrustworthy: the sender may have produced a side effect it cannot
+	// confirm, or may have returned a spurious success. Do not persist a
+	// completion or retry; release the lease so the job is reprocessed later.
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return n.releaseJob(ctx, job.ID, ctxErr)
+	}
 	now := n.clock.Now()
 	if err == nil {
 		if completeErr := n.store.CompleteJob(ctx, job.ID, now); completeErr != nil {
@@ -94,6 +112,17 @@ func (n *Notifier) process(ctx context.Context, job domain.NotificationJob) erro
 		n.logger.WarnContext(ctx, "notification scheduled for retry", "job_id", job.ID, "attempt", job.Attempts, "retry_at", now.Add(backoff), "error", err)
 	}
 	return fmt.Errorf("send job %d: %w", job.ID, err)
+}
+
+// releaseJob returns a leased job to the pending queue without consuming a
+// delivery attempt. If the release itself fails (for example because the lease
+// already expired and was reclaimed), the original cancellation error is still
+// surfaced so the caller stops cleanly.
+func (n *Notifier) releaseJob(ctx context.Context, jobID int64, cause error) error {
+	if releaseErr := n.store.ReleaseJob(context.Background(), jobID); releaseErr != nil {
+		n.logger.WarnContext(ctx, "notification job release failed", "job_id", jobID, "error", releaseErr)
+	}
+	return cause
 }
 
 func retryBackoff(attempt int) time.Duration {

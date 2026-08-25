@@ -178,6 +178,60 @@ func TestNotifierRunHonorsCancellation(t *testing.T) {
 	}
 }
 
+func TestNotifierCancelledMidFlightReleasesJobForRecovery(t *testing.T) {
+	t.Parallel()
+	store, current := workerStore(t)
+	addJob(t, store, current.Now(), "inspection.assigned")
+	sender := &scriptedSender{}
+	notifier := NewNotifier(store, sender, current, testLogger(), time.Millisecond, time.Minute, 3)
+
+	// Lease the batch on a still-alive context, then cancel before delivery.
+	leaseCtx, cancel := context.WithCancel(context.Background())
+	jobs, err := store.LeaseJobs(leaseCtx, repository.LeaseRequest{Now: current.Now(), LeaseFor: time.Minute, Limit: 10, MaxTrials: 3})
+	if err != nil || len(jobs) != 1 {
+		t.Fatalf("lease jobs: %#v %v", jobs, err)
+	}
+	cancel()
+
+	for _, job := range jobs {
+		if err := notifier.process(leaseCtx, job); !errors.Is(err, context.Canceled) {
+			t.Fatalf("process error = %v, want canceled", err)
+		}
+	}
+	if sender.calls != 0 {
+		t.Fatalf("sender invoked during shutdown, calls=%d", sender.calls)
+	}
+
+	// The job must be re-leasable at full attempt budget: cancellation must not
+	// consume the attempt or persist a completion.
+	again, err := store.LeaseJobs(context.Background(), repository.LeaseRequest{Now: current.Now(), LeaseFor: time.Minute, Limit: 10, MaxTrials: 3})
+	if err != nil || len(again) != 1 || again[0].Attempts != 1 || again[0].Status != domain.JobLeased {
+		t.Fatalf("released job not fully recoverable: %#v %v", again, err)
+	}
+}
+
+func TestProcessOnceSkipsLeasingWhenCancelled(t *testing.T) {
+	t.Parallel()
+	store, current := workerStore(t)
+	addJob(t, store, current.Now(), "inspection.assigned")
+	sender := &scriptedSender{}
+	notifier := NewNotifier(store, sender, current, testLogger(), time.Millisecond, time.Minute, 3)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := notifier.ProcessOnce(ctx); !errors.Is(err, context.Canceled) {
+		t.Fatalf("process once error = %v, want canceled", err)
+	}
+	if sender.calls != 0 {
+		t.Fatalf("sender invoked despite cancellation, calls=%d", sender.calls)
+	}
+	// No lease consumed: the job is still pending and immediately deliverable.
+	leased, err := store.LeaseJobs(context.Background(), repository.LeaseRequest{Now: current.Now(), LeaseFor: time.Minute, Limit: 10, MaxTrials: 3})
+	if err != nil || len(leased) != 1 || leased[0].Attempts != 1 {
+		t.Fatalf("job consumed during shutdown: %#v %v", leased, err)
+	}
+}
+
 func TestRetryBackoffIsBounded(t *testing.T) {
 	t.Parallel()
 	tests := []struct {

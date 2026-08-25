@@ -29,6 +29,11 @@ func (s *Store) LeaseJobs(ctx context.Context, request repository.LeaseRequest) 
 	return s.leaseJobs(ctx, request)
 }
 
+// LeaseJobsDetached leases jobs while ignoring the caller's context cancellation
+// for the transaction itself: the lease must commit atomically so that the
+// attempts increment is either fully applied or not at all, regardless of whether
+// the caller's context has expired. Callers that observe cancellation after leasing
+// are responsible for releasing jobs they will not deliver.
 func (s *Store) LeaseJobsDetached(request repository.LeaseRequest) ([]domain.NotificationJob, error) {
 	return s.leaseJobs(context.Background(), request)
 }
@@ -109,6 +114,18 @@ func scanJob(row scanner) (domain.NotificationJob, error) {
 		return domain.NotificationJob{}, err
 	}
 	return item, nil
+}
+
+// ReleaseJob returns a leased job to the pending queue without recording a
+// delivery attempt. It reverts the attempts increment applied during lease so
+// that a job interrupted before delivery remains fully recoverable.
+func (s *Store) ReleaseJob(ctx context.Context, id int64) error {
+	result, err := s.db.ExecContext(ctx, `UPDATE notification_jobs SET status='pending', attempts=attempts-1, lease_until=NULL, updated_at=?
+        WHERE id=? AND status='leased'`, formatTime(time.Now().UTC()), id)
+	if err != nil {
+		return fmt.Errorf("release notification job: %w", err)
+	}
+	return requireChanged(result, domain.ErrConflict)
 }
 
 func (s *Store) CompleteJob(ctx context.Context, id int64, now time.Time) error {

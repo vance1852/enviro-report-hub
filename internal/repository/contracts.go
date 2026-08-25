@@ -49,6 +49,7 @@ type Store interface {
 	GetEnforcement(context.Context, int64) (domain.EnforcementAction, error)
 	LeaseJobs(context.Context, LeaseRequest) ([]domain.NotificationJob, error)
 	LeaseJobsDetached(LeaseRequest) ([]domain.NotificationJob, error)
+	ReleaseJob(context.Context, int64) error
 	CompleteJob(context.Context, int64, time.Time) error
 	RetryJob(context.Context, RetryJobRequest) error
 	ListAudit(context.Context, int64, int) ([]domain.AuditEvent, error)
