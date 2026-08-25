@@ -117,18 +117,8 @@ func (s *Store) ListReports(ctx context.Context, filter repository.ReportFilter)
 		args = append(args, formatTime(*filter.SubmittedAfter))
 	}
 	clause := strings.Join(where, " AND ")
-	countClause := clause
-	countArgs := args
-	if filter.UnfilteredTotal && len(filter.Statuses) > 0 {
-		countClause = "organization_id = ?"
-		countArgs = []any{filter.OrganizationID}
-		if filter.CallerRole == domain.RoleReporter {
-			countClause += " AND reporter_id = ?"
-			countArgs = append(countArgs, filter.CallerID)
-		}
-	}
 	var total int
-	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM reports WHERE `+countClause, countArgs...).Scan(&total); err != nil {
+	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM reports WHERE `+clause, args...).Scan(&total); err != nil {
 		return repository.ReportPage{}, fmt.Errorf("count reports: %w", err)
 	}
 	queryArgs := append(append([]any{}, args...), filter.Limit, filter.Offset)

@@ -464,3 +464,60 @@ func TestReportListPaginationAndStatusFilters(t *testing.T) {
 		t.Fatalf("page is not newest-first: %#v", page.Items)
 	}
 }
+
+func TestSupervisorStatusFilterCountMatchesRowsAcrossPages(t *testing.T) {
+	t.Parallel()
+	f := newWorkflowFixture(t)
+	ctx := requestmeta.WithRequestID(context.Background(), "request-filter")
+	// Submit three reports, then triage the first two. The supervisor's submitted-only
+	// view must report a total equal to the remaining pending reports and must not
+	// expose phantom pages from triaged records leaking into the count.
+	submitted := make([]domain.Report, 3)
+	for index := range submitted {
+		input := validReportInput()
+		input.Title = fmt.Sprintf("Pending pollution report number %d", index)
+		report, _, err := f.reports.Submit(ctx, f.reporter, fmt.Sprintf("supervisor-filter-%04d", index), input)
+		if err != nil {
+			t.Fatalf("submit %d: %v", index, err)
+		}
+		f.clock.Advance(time.Minute)
+		all, err := f.queries.Reports(ctx, f.supervisor, repository.ReportFilter{Limit: 50})
+		if err != nil {
+			t.Fatalf("list reports after submit: %v", err)
+		}
+		for _, item := range all.Items {
+			if item.ID == report.ID {
+				submitted[index] = item
+				break
+			}
+		}
+		if submitted[index].ID == 0 {
+			t.Fatalf("could not find submitted report %d", index)
+		}
+	}
+	for index := 0; index < 2; index++ {
+		f.clock.Advance(time.Minute)
+		triaged, err := f.reports.Triage(ctx, f.supervisor, submitted[index].ID, submitted[index].Version, domain.SeverityHigh, "Triage for filter test.")
+		if err != nil {
+			t.Fatalf("triage %d: %v", index, err)
+		}
+		if triaged.Status != domain.ReportTriaged {
+			t.Fatalf("triage %d did not move report to triaged: %#v", index, triaged)
+		}
+	}
+	first, err := f.queries.Reports(ctx, f.supervisor, repository.ReportFilter{Statuses: []domain.ReportStatus{domain.ReportSubmitted}, Limit: 1, Offset: 0})
+	if err != nil {
+		t.Fatalf("list submitted (page 1): %v", err)
+	}
+	if first.Total != 1 || len(first.Items) != 1 || first.Items[0].Status != domain.ReportSubmitted {
+		t.Fatalf("submitted total must match the filtered rows, got %#v", first)
+	}
+	// A second page must not exist once the filtered total is exhausted.
+	second, err := f.queries.Reports(ctx, f.supervisor, repository.ReportFilter{Statuses: []domain.ReportStatus{domain.ReportSubmitted}, Limit: 1, Offset: 1})
+	if err != nil {
+		t.Fatalf("list submitted (page 2): %v", err)
+	}
+	if len(second.Items) != 0 {
+		t.Fatalf("submitted filter must not expose a phantom page, got %#v", second)
+	}
+}

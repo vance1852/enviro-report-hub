@@ -32,9 +32,6 @@ func (s *Queries) Reports(ctx context.Context, actor domain.Principal, filter re
 	filter.OrganizationID = actor.Organization
 	filter.CallerID = actor.UserID
 	filter.CallerRole = actor.Role
-	if len(filter.Statuses) > 0 {
-		filter.UnfilteredTotal = true
-	}
 	page, err := s.store.ListReports(ctx, filter)
 	if err != nil {
 		return repository.ReportPage{}, fmt.Errorf("list reports: %w", err)

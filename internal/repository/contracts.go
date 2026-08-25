@@ -70,7 +70,6 @@ type ReportFilter struct {
 	Limit          int
 	Offset         int
 	SubmittedAfter *time.Time
-	UnfilteredTotal bool
 }
 
 type ReportPage struct {
