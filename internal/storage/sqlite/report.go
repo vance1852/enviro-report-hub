@@ -152,11 +152,11 @@ func requireChanged(result sql.Result, fallback error) error {
 	return nil
 }
 
-func (t *transaction) GetIdempotency(ctx context.Context, key string) (repository.IdempotencyRecord, error) {
+func (t *transaction) GetIdempotency(ctx context.Context, actorID int64, key string) (repository.IdempotencyRecord, error) {
 	var item repository.IdempotencyRecord
 	var created string
 	err := t.tx.QueryRowContext(ctx, `SELECT actor_id, idempotency_key, fingerprint, resource_type, resource_id, created_at
-        FROM idempotency_keys WHERE idempotency_key=? ORDER BY created_at, actor_id LIMIT 1`, key).Scan(&item.ActorID, &item.Key,
+        FROM idempotency_keys WHERE actor_id=? AND idempotency_key=?`, actorID, key).Scan(&item.ActorID, &item.Key,
 		&item.Fingerprint, &item.Resource, &item.ResourceID, &created)
 	if err != nil {
 		return repository.IdempotencyRecord{}, translate(err)

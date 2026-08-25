@@ -24,7 +24,7 @@ type Tx interface {
 	UpdateEnforcement(context.Context, domain.EnforcementAction, int64) error
 	CreateJob(context.Context, domain.NotificationJob) (domain.NotificationJob, error)
 	CreateAudit(context.Context, domain.AuditEvent) error
-	GetIdempotency(context.Context, string) (IdempotencyRecord, error)
+	GetIdempotency(context.Context, int64, string) (IdempotencyRecord, error)
 	PutIdempotency(context.Context, IdempotencyRecord) error
 }
 

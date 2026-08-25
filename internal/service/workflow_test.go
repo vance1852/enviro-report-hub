@@ -212,6 +212,54 @@ func TestSubmitIsIdempotentAndRejectsFingerprintReuse(t *testing.T) {
 	}
 }
 
+func TestSubmitIsIdempotentAcrossAccounts(t *testing.T) {
+	t.Parallel()
+	f := newWorkflowFixture(t)
+	ctx := requestmeta.WithRequestID(context.Background(), "idempotency-cross-account")
+	input := validReportInput()
+	sharedKey := "shared-key-0001"
+
+	first, firstReplay, err := f.reports.Submit(ctx, f.reporter, sharedKey, input)
+	if err != nil || firstReplay {
+		t.Fatalf("first reporter submit: %#v replay=%v err=%v", first, firstReplay, err)
+	}
+
+	secondReporter, err := f.store.CreateUser(context.Background(), domain.User{Organization: f.reporter.Organization, Username: "second-reporter",
+		DisplayName: "Second Reporter", PasswordHash: "unused", Role: domain.RoleReporter, Active: true,
+		CreatedAt: f.clock.Now(), UpdatedAt: f.clock.Now()})
+	if err != nil {
+		t.Fatalf("create second reporter: %v", err)
+	}
+	secondPrincipal := domain.Principal{UserID: secondReporter.ID, Organization: secondReporter.Organization,
+		Username: secondReporter.Username, DisplayName: secondReporter.DisplayName, Role: domain.RoleReporter}
+
+	second, secondReplay, err := f.reports.Submit(ctx, secondPrincipal, sharedKey, input)
+	if err != nil || secondReplay {
+		t.Fatalf("second reporter submit: %#v replay=%v err=%v", second, secondReplay, err)
+	}
+	if second.ID == first.ID || second.ReporterID != secondPrincipal.UserID {
+		t.Fatalf("second reporter leaked first reporter's report: first=%#v second=%#v", first, second)
+	}
+
+	replay, replayFlag, err := f.reports.Submit(ctx, f.reporter, sharedKey, input)
+	if err != nil || !replayFlag || replay.ID != first.ID {
+		t.Fatalf("first reporter replay broke: replay=%#v flag=%v err=%v", replay, replayFlag, err)
+	}
+	replay2, replay2Flag, err := f.reports.Submit(ctx, secondPrincipal, sharedKey, input)
+	if err != nil || !replay2Flag || replay2.ID != second.ID {
+		t.Fatalf("second reporter replay broke: replay=%#v flag=%v err=%v", replay2, replay2Flag, err)
+	}
+
+	page, err := f.queries.Reports(context.Background(), f.reporter, repository.ReportFilter{Limit: 10})
+	if err != nil || page.Total != 1 || page.Items[0].ID != first.ID {
+		t.Fatalf("first reporter list leaked: %#v %v", page, err)
+	}
+	secondPage, err := f.queries.Reports(context.Background(), secondPrincipal, repository.ReportFilter{Limit: 10})
+	if err != nil || secondPage.Total != 1 || secondPage.Items[0].ID != second.ID {
+		t.Fatalf("second reporter list leaked: %#v %v", secondPage, err)
+	}
+}
+
 func TestSubmitValidatesRoleKeyAndBusinessFields(t *testing.T) {
 	t.Parallel()
 	f := newWorkflowFixture(t)

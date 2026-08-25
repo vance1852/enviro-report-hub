@@ -44,7 +44,7 @@ func (s *Reports) Submit(ctx context.Context, actor domain.Principal, key string
 	var created domain.Report
 	var replay bool
 	err = s.store.WithTx(ctx, func(tx repository.Tx) error {
-		record, lookupErr := tx.GetIdempotency(ctx, key)
+		record, lookupErr := tx.GetIdempotency(ctx, actor.UserID, key)
 		if lookupErr == nil {
 			if record.Fingerprint != fingerprint || record.Resource != "report" {
 				return domain.ErrIdempotency
